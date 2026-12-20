@@ -1,4 +1,7 @@
-use axum::{extract::Query, http::StatusCode, Json};
+use axum::{extract::{Query, State}, http::StatusCode, Json};
+use tokio::sync::oneshot;
+use crate::worker::vec_factory::Job;
+use crate::AppState;
 use fastembed::{EmbeddingModel, TextEmbedding, TextInitOptions};
 use ort::ep::CUDA;
 use crate::dtos::embeddings_dto::{EmbeddingQuery,EmbeddingResponse};
@@ -27,5 +30,25 @@ pub async fn simple_embed(
         user_id: None,
         text: query.text,
         embeddings,
+    }))
+}
+
+pub async fn shared_embed(
+    State(tx): State<AppState>,
+    Query(query): Query<EmbeddingQuery>,
+) -> Result<Json<EmbeddingResponse>, (StatusCode, String)> {
+    let (reply, reply_rx) = oneshot::channel();
+    tx.try_send(Job { text: query.text.clone(), reply })
+        .map_err(|_| (StatusCode::SERVICE_UNAVAILABLE, "queue full".to_string()))?;
+
+    let embedding = reply_rx
+        .await
+        .map_err(|_| internal_error("worker dropped request"))?
+        .map_err(internal_error)?;
+
+    Ok(Json(EmbeddingResponse {
+        user_id: None,
+        text: query.text,
+        embeddings: vec![embedding],
     }))
 }
